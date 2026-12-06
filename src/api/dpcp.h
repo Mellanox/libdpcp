@@ -53,7 +53,7 @@
 using std::function;
 using std::unordered_map;
 
-static const char* dpcp_version = "1.1.65";
+static const char* dpcp_version = "1.1.68";
 
 #if defined(__linux__)
 typedef void* LPOVERLAPPED;
@@ -269,9 +269,21 @@ public:
 
 typedef dcmd::uar* uar;
 
+/**
+ * MKEY_RELAXED_ORDERING_WRITE and MKEY_RELAXED_ORDERING_READ request relaxed
+ * ordering per direction. The create paths validate a request against the
+ * adapter capabilities, see @ref adapter::create_direct_mkey and
+ * @ref adapter::create_pattern_mkey. On an adapter that reports
+ * relaxed_ordering_only, a registration or create that fails without
+ * MKEY_RELAXED_ORDERING_WRITE returns DPCP_ERR_NO_SUPPORT. This includes
+ * crypto_mkey, which has no flags parameter. The library sets no relaxed
+ * ordering by itself.
+ */
 enum mkey_flags {
     MKEY_NONE = 0, // dummy flag
-    MKEY_ZERO_BASED = 1 << 0 // mkey address space starts at 0
+    MKEY_ZERO_BASED = 1 << 0, // mkey address space starts at 0
+    MKEY_RELAXED_ORDERING_WRITE = 1 << 1, // request relaxed ordering for write accesses
+    MKEY_RELAXED_ORDERING_READ = 1 << 2 // request relaxed ordering for read accesses
 };
 
 class mkey : public obj {
@@ -330,6 +342,8 @@ public:
      * Size and pointer were provided in CTR.
      *
      * @retval Returns DPCP_OK on success.
+     *         Returns DPCP_ERR_NO_SUPPORT for a relaxed ordering case, see
+     *         @ref adapter::create_direct_mkey.
      */
     status reg_mem(void* verbs_pd = NULL);
     /**
@@ -433,6 +447,8 @@ public:
      * @brief Creates Memory Key
      *
      * @retval Returns DPCP_OK on success.
+     *         Returns DPCP_ERR_NO_SUPPORT for a relaxed ordering case, see
+     *         @ref adapter::create_pattern_mkey.
      */
     status create();
     /**
@@ -649,6 +665,9 @@ public:
      * @brief Creates Memory Key for given type
      *
      * @retval Returns DPCP_OK on success.
+     *         Returns DPCP_ERR_NO_SUPPORT when the CREATE_MKEY command fails on an adapter
+     *         that reports relaxed_ordering_only. A crypto_mkey has no relaxed ordering
+     *         flag. The status does not identify the cause of the failure.
      */
     status create();
     /*
@@ -2495,6 +2514,18 @@ typedef struct adapter_hca_capabilities {
                                         bytes, 0 means no limit on size */
     bool memic_supported; /**< If set, MEMIC (on-chip device memory) is supported */
     size_t memic_max_size; /**< Maximum MEMIC allocation size in bytes, 0 means unsupported */
+    uint8_t transpose_max_element_size; /**< Maximum element size for transpose operation */
+    uint8_t transpose_max_cols; /**< Maximum number of columns for transpose operation */
+    uint8_t transpose_max_rows; /**< Maximum number of rows for transpose operation */
+    uint16_t transpose_max_size; /**< Maximum size for transpose operation */
+    bool relaxed_ordering_write; /**< If set, mkey relaxed ordering write is supported */
+    bool relaxed_ordering_read; /**< If set, mkey relaxed ordering read is supported regardless
+                                   of the PCI relaxed ordering state */
+    bool relaxed_ordering_read_pci_enabled; /**< If set, mkey relaxed ordering read is supported
+                                               when PCI relaxed ordering is enabled */
+    bool relaxed_ordering_only; /**< If set, firmware accepts an mkey only with relaxed ordering
+                                   for write accesses. The field is set only when the adapter
+                                   also reports relaxed_ordering_write */
 } adapter_hca_capabilities;
 
 typedef std::unordered_map<int, void*> caps_map_t;
@@ -3562,6 +3593,10 @@ public:
      * @param [out] mkey            On Success created direct_mkey
      *
      * @retval      Returns DPCP_OK on success
+     * @retval      Returns DPCP_ERR_NO_SUPPORT for a relaxed ordering request that
+     *              the adapter capabilities or the library build cannot serve, and
+     *              for a failed registration or create on an adapter that reports
+     *              relaxed_ordering_only when flags lacks MKEY_RELAXED_ORDERING_WRITE
      */
     status create_direct_mkey(void* address, size_t length, mkey_flags flags, direct_mkey*& mkey);
 
@@ -3579,6 +3614,10 @@ public:
      * @param [out] mkey            On Success created pattern_mkey
      *
      * @retval      Returns DPCP_OK on success
+     * @retval      Returns DPCP_ERR_NO_SUPPORT for a relaxed ordering request that
+     *              the adapter capabilities do not report, and for a failed create on
+     *              an adapter that reports relaxed_ordering_only when flags lacks
+     *              MKEY_RELAXED_ORDERING_WRITE
      */
     status create_pattern_mkey(void* address, mkey_flags flags, size_t stride_num, size_t bb_num,
                                pattern_mkey_bb bb_arr[], pattern_mkey*& mkey);
@@ -3619,6 +3658,17 @@ public:
      */
     status create_extern_mkey(void* address, size_t length, uint32_t id, extern_mkey*& mkey);
 
+    /**
+     * @brief Creates and returns crypto_mkey
+     *
+     * @param [out] mkey            On Success created crypto_mkey
+     * @param [in]  max_sge         Max number of scatter gather elements
+     *
+     * @retval      Returns DPCP_OK on success
+     * @retval      Returns DPCP_ERR_NO_SUPPORT when the CREATE_MKEY command fails on an
+     *              adapter that reports relaxed_ordering_only. A crypto_mkey has no relaxed
+     *              ordering flag. The status does not identify the cause of the failure
+     */
     status create_crypto_mkey(crypto_mkey*& mkey, uint32_t max_sge);
 
     /**

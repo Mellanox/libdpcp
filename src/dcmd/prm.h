@@ -1036,10 +1036,15 @@ enum {
 };
 
 struct mlx5_ifc_cmd_hca_cap_bits {
-    u8 reserved_at_0[0x30];
+    u8 reserved_at_0[0x28];
+    u8 transpose_max_element_size[0x8];
     u8 vhca_id[0x10];
 
-    u8 reserved_at_40[0x2b];
+    u8 transpose_max_cols[0x8];
+    u8 transpose_max_rows[0x8];
+    u8 transpose_max_size[0x10];
+
+    u8 reserved_at_60[0xb];
     u8 log_dma_mmo_max_size[0x5];
     u8 reserved_at_70[0x10];
 
@@ -1060,7 +1065,8 @@ struct mlx5_ifc_cmd_hca_cap_bits {
     u8 log_max_cq[0x5];
 
     u8 log_max_eq_sz[0x8];
-    u8 reserved_at_e8[0x2];
+    u8 relaxed_ordering_write[0x1];
+    u8 relaxed_ordering_read_pci_enabled[0x1];
     u8 log_max_mkey[0x6];
     u8 reserved_at_f0[0x4];
     u8 cmd_on_behalf[0x1];
@@ -1247,7 +1253,8 @@ struct mlx5_ifc_cmd_hca_cap_bits {
 
     u8 reserved_at_320[0x3];
     u8 log_max_transport_domain[0x5];
-    u8 reserved_at_328[0x3];
+    u8 reserved_at_328[0x2];
+    u8 relaxed_ordering_read[0x1];
     u8 log_max_pd[0x5];
     u8 reserved_at_330[0xb];
     u8 log_max_xrcd[0x5];
@@ -1281,7 +1288,9 @@ struct mlx5_ifc_cmd_hca_cap_bits {
     u8 ext_stride_num_range[0x1];
     u8 reserved_at_3a1[0x2];
     u8 log_max_stride_sz_rq[0x5];
-    u8 reserved_at_3a8[0x3];
+    u8 reserved_at_3a8[0x1];
+    u8 mkc_order_write_after_write_ro_only[0x1];
+    u8 reserved_at_3aa[0x1];
     u8 log_min_stride_sz_rq[0x5];
     u8 reserved_at_3b0[0x3];
     u8 log_max_stride_sz_sq[0x5];
@@ -3462,7 +3471,9 @@ struct mlx5_ifc_mkc_bits {
 
     u8 translations_octword_size[0x20];
 
-    u8 reserved_at_1c0[0x1b];
+    u8 reserved_at_1c0[0x19];
+    u8 relaxed_ordering_read[0x1];
+    u8 reserved_at_1da[0x1];
     u8 log_entity_size[0x5];
 
     u8 reserved_at_1e0[0x3];

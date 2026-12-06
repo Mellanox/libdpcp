@@ -47,6 +47,31 @@ namespace dpcp {
 // Forward declarations
 class rq;
 
+// Validates a relaxed ordering request against the adapter capabilities for
+// CREATE_MKEY: each requested direction needs its capability. The
+// relaxed_ordering_only capability rejects no request here, see
+// mkey_relaxed_ordering_failure_status().
+status mkey_validate_relaxed_ordering(const adapter_hca_capabilities& caps, mkey_flags flags);
+
+// Validates a relaxed ordering request for the verbs registration path. The read
+// flag also accepts relaxed_ordering_read_pci_enabled. Verbs has one relaxed
+// ordering access flag for both directions, so a request for one direction is
+// rejected when the adapter reports the capability of the other direction.
+status mkey_validate_relaxed_ordering_verbs(const adapter_hca_capabilities& caps, mkey_flags flags);
+
+// Selects the status of a failed mkey registration or CREATE_MKEY: returns
+// DPCP_ERR_NO_SUPPORT when the adapter reports relaxed_ordering_only and the
+// request lacks MKEY_RELAXED_ORDERING_WRITE, and returns failure otherwise.
+status mkey_relaxed_ordering_failure_status(const adapter_hca_capabilities& caps, mkey_flags flags,
+                                            status failure);
+
+// Derives the verbs access flags of a direct_mkey registration from base_access
+// plus the requested mkey flags. Returns DPCP_ERR_NO_SUPPORT for a relaxed
+// ordering flag in a build without HAVE_IBV_ACCESS_RELAXED_ORDERING; access is
+// valid only with DPCP_OK.
+status direct_mkey_verbs_access(mkey_flags flags, uint32_t base_access, uint32_t& access,
+                                bool& zero_based);
+
 struct prm_match_params {
     size_t buf_sz;
     uint32_t buf[DEVX_ST_SZ_DW(fte_match_param)];
@@ -208,6 +233,11 @@ inline int ilog2(int n)
 
     return e;
 }
+
+// Stores the relaxed ordering capabilities from the general capability buffer.
+// relaxed_ordering_only is set only together with relaxed_ordering_write.
+void store_hca_relaxed_ordering_caps(adapter_hca_capabilities* external_hca_caps,
+                                     const caps_map_t& caps_map);
 
 class packet_pacing : public obj {
 private:

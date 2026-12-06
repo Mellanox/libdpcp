@@ -61,6 +61,32 @@ static void store_hca_device_frequency_khz_caps(adapter_hca_capabilities* extern
     log_trace("Capability - device_frequency_khz: %d\n", external_hca_caps->device_frequency_khz);
 }
 
+static void store_hca_transpose_caps(adapter_hca_capabilities* external_hca_caps,
+                                     const caps_map_t& caps_map)
+{
+    auto general_cap = caps_map.find(MLX5_CAP_GENERAL);
+    if (general_cap == caps_map.end()) {
+        log_fatal("Incorrect caps_map object - couldn't find MLX5_CAP_GENERAL\n");
+        return;
+    }
+    external_hca_caps->transpose_max_element_size = DEVX_GET(
+        query_hca_cap_out, general_cap->second, capability.cmd_hca_cap.transpose_max_element_size);
+    log_trace("Capability - transpose_max_element_size: %d\n",
+              external_hca_caps->transpose_max_element_size);
+
+    external_hca_caps->transpose_max_cols =
+        DEVX_GET(query_hca_cap_out, general_cap->second, capability.cmd_hca_cap.transpose_max_cols);
+    log_trace("Capability - transpose_max_cols: %d\n", external_hca_caps->transpose_max_cols);
+
+    external_hca_caps->transpose_max_rows =
+        DEVX_GET(query_hca_cap_out, general_cap->second, capability.cmd_hca_cap.transpose_max_rows);
+    log_trace("Capability - transpose_max_rows: %d\n", external_hca_caps->transpose_max_rows);
+
+    external_hca_caps->transpose_max_size =
+        DEVX_GET(query_hca_cap_out, general_cap->second, capability.cmd_hca_cap.transpose_max_size);
+    log_trace("Capability - transpose_max_size: %d\n", external_hca_caps->transpose_max_size);
+}
+
 static void store_hca_device_qp_caps(adapter_hca_capabilities* external_hca_caps,
                                      const caps_map_t& caps_map)
 {
@@ -831,8 +857,48 @@ static void store_hca_nvmeotcp_caps(adapter_hca_capabilities* external_hca_caps,
     }
 }
 
+void store_hca_relaxed_ordering_caps(adapter_hca_capabilities* external_hca_caps,
+                                     const caps_map_t& caps_map)
+{
+    auto general_cap = caps_map.find(MLX5_CAP_GENERAL);
+    if (general_cap == caps_map.end()) {
+        log_fatal("Incorrect caps_map object - couldn't find MLX5_CAP_GENERAL\n");
+        return;
+    }
+
+    external_hca_caps->relaxed_ordering_write = DEVX_GET(
+        query_hca_cap_out, general_cap->second, capability.cmd_hca_cap.relaxed_ordering_write);
+    log_trace("Capability - relaxed_ordering_write: %d\n",
+              external_hca_caps->relaxed_ordering_write);
+
+    external_hca_caps->relaxed_ordering_read = DEVX_GET(
+        query_hca_cap_out, general_cap->second, capability.cmd_hca_cap.relaxed_ordering_read);
+    log_trace("Capability - relaxed_ordering_read: %d\n", external_hca_caps->relaxed_ordering_read);
+
+    external_hca_caps->relaxed_ordering_read_pci_enabled =
+        DEVX_GET(query_hca_cap_out, general_cap->second,
+                 capability.cmd_hca_cap.relaxed_ordering_read_pci_enabled);
+    log_trace("Capability - relaxed_ordering_read_pci_enabled: %d\n",
+              external_hca_caps->relaxed_ordering_read_pci_enabled);
+
+    bool relaxed_ordering_only_reported =
+        DEVX_GET(query_hca_cap_out, general_cap->second,
+                 capability.cmd_hca_cap.mkc_order_write_after_write_ro_only);
+    // The library honors the relaxed ordering only capability only when the adapter also
+    // reports the relaxed ordering write capability.
+    external_hca_caps->relaxed_ordering_only =
+        relaxed_ordering_only_reported && external_hca_caps->relaxed_ordering_write;
+    if (relaxed_ordering_only_reported && !external_hca_caps->relaxed_ordering_only) {
+        log_warn("The adapter reports the relaxed ordering only capability and does not report "
+                 "the relaxed ordering write capability. The relaxed_ordering_only field reads "
+                 "false\n");
+    }
+    log_trace("Capability - relaxed_ordering_only: %d\n", external_hca_caps->relaxed_ordering_only);
+}
+
 static const std::vector<cap_cb_fn> caps_callbacks = {
     store_hca_device_frequency_khz_caps,
+    store_hca_transpose_caps,
     store_hca_device_qp_caps,
     store_hca_dma_mmo_qp_caps,
     store_hca_roce_caps,
@@ -851,6 +917,7 @@ static const std::vector<cap_cb_fn> caps_callbacks = {
     store_hca_flow_table_nic_receive_caps,
     store_hca_crypto_caps,
     store_hca_nvmeotcp_caps,
+    store_hca_relaxed_ordering_caps,
 };
 
 static void store_hca_memic_caps(adapter_hca_capabilities* external_hca_caps, void* ibv_ctx)
@@ -1151,6 +1218,13 @@ status adapter::create_tis(const tis::attr& tis_attr, tis*& tis_obj)
     return DPCP_OK;
 }
 
+// This function maps the status of a failed mkey create step. It passes
+// DPCP_ERR_NO_SUPPORT to the caller and returns the fallback status for other failures.
+static constexpr status mkey_create_status(status ret, status fallback)
+{
+    return (DPCP_ERR_NO_SUPPORT == ret) ? ret : fallback;
+}
+
 status adapter::create_direct_mkey(void* address, size_t length, mkey_flags flags,
                                    direct_mkey*& dmk)
 {
@@ -1163,13 +1237,13 @@ status adapter::create_direct_mkey(void* address, size_t length, mkey_flags flag
     status ret = dmk->reg_mem(m_ibv_pd);
     if (DPCP_OK != ret) {
         delete dmk;
-        return DPCP_ERR_UMEM;
+        return mkey_create_status(ret, DPCP_ERR_UMEM);
     }
     // Create MKey
     ret = dmk->create();
     if (DPCP_OK != ret) {
         delete dmk;
-        return DPCP_ERR_CREATE;
+        return mkey_create_status(ret, DPCP_ERR_CREATE);
     }
 
     return DPCP_OK;
@@ -1188,7 +1262,7 @@ status adapter::create_pattern_mkey(void* addr, mkey_flags flags, size_t stride_
     status ret = pmk->create();
     if (DPCP_OK != ret) {
         delete pmk;
-        return DPCP_ERR_CREATE;
+        return mkey_create_status(ret, DPCP_ERR_CREATE);
     }
 
     return DPCP_OK;
@@ -1268,7 +1342,7 @@ status adapter::create_crypto_mkey(crypto_mkey*& cmk, const uint32_t max_sge)
     status ret = cmk->create();
     if (DPCP_OK != ret) {
         delete cmk;
-        return DPCP_ERR_CREATE;
+        return mkey_create_status(ret, DPCP_ERR_CREATE);
     }
 
     return DPCP_OK;

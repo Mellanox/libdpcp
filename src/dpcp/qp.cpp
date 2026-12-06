@@ -107,7 +107,8 @@ qp::~qp()
 
 status qp::allocate_wq_buf(void*& wq_buf, size_t sz)
 {
-    m_owned_wq_buf.reset(::aligned_alloc(get_page_size(), sz));
+    m_owned_wq_buf =
+        std::unique_ptr<void, aligned_free_deleter>(::aligned_alloc(get_page_size(), sz));
     if (!m_owned_wq_buf) {
         log_error("Failed to allocate WQ buffer of size %zd\n", sz);
         return DPCP_ERR_NO_MEMORY;
@@ -129,7 +130,8 @@ status qp::allocate_db_rec(qp_db_rec*& db_rec, size_t& sz)
 {
     size_t cacheline_sz = get_cacheline_size();
     sz = DB_REC_SIZE;
-    m_owned_db_rec.reset(static_cast<qp_db_rec*>(::aligned_alloc(cacheline_sz, sz)));
+    m_owned_db_rec = std::unique_ptr<qp_db_rec, aligned_free_deleter>(
+        static_cast<qp_db_rec*>(::aligned_alloc(cacheline_sz, sz)));
     if (!m_owned_db_rec) {
         log_error("Failed to allocate DB record of size %zd\n", sz);
         return DPCP_ERR_NO_MEMORY;
@@ -398,7 +400,7 @@ status qp::init(const uar_t* qp_uar)
         log_error("Invalid UAR provided for QP creation\n");
         return DPCP_ERR_INVALID_PARAM;
     }
-    m_uar.reset(new (std::nothrow) uar_t);
+    m_uar = std::unique_ptr<uar_t>(new (std::nothrow) uar_t);
     if (!m_uar) {
         log_error("Failed to allocate memory for UAR\n");
         return DPCP_ERR_NO_MEMORY;

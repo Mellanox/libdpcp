@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2022-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2022-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -47,6 +47,30 @@ if ("${CMAKE_SYSTEM_NAME}" STREQUAL "Windows")
 endif()
 find_package(Verbs REQUIRED)
 target_link_libraries(dpcp_common_deps INTERFACE Verbs::Verbs)
+
+# Windows limit: the check below reads the Linux rdma-core header
+# infiniband/verbs.h, and no Windows build defines
+# HAVE_IBV_ACCESS_RELAXED_ORDERING. On Windows, direct_mkey::reg_mem() thus
+# returns DPCP_ERR_NO_SUPPORT for a request with a relaxed ordering flag. It
+# sends a request without a relaxed ordering flag to the driver, also on a
+# device that reports relaxed_ordering_only.
+if (NOT "${CMAKE_SYSTEM_NAME}" STREQUAL "Windows")
+    # IBV_ACCESS_RELAXED_ORDERING is an enum value in rdma-core, so detection
+    # needs a compile check.
+    include(CheckCXXSourceCompiles)
+    get_target_property(dpcp_verbs_include_dirs Verbs::Verbs INTERFACE_INCLUDE_DIRECTORIES)
+    if (dpcp_verbs_include_dirs)
+        set(CMAKE_REQUIRED_INCLUDES ${dpcp_verbs_include_dirs})
+    endif()
+    check_cxx_source_compiles("
+        #include <infiniband/verbs.h>
+        int main() { int access = static_cast<int>(IBV_ACCESS_RELAXED_ORDERING); return access & 0; }
+        " DPCP_HAVE_IBV_ACCESS_RELAXED_ORDERING)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if (DPCP_HAVE_IBV_ACCESS_RELAXED_ORDERING)
+        target_compile_definitions(dpcp_common_deps INTERFACE HAVE_IBV_ACCESS_RELAXED_ORDERING=1)
+    endif()
+endif()
 
 add_library(${PROJECT_NAME} ${DPCP_LIBRARY_ATTRIBUTES})
 set_target_properties(${PROJECT_NAME} PROPERTIES VERSION "${PROJECT_VERSION}")

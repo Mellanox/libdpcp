@@ -62,6 +62,131 @@ status mkey::get_mkey_num(int& num)
     return DPCP_OK;
 }
 
+// Returns the adapter capabilities for a relaxed ordering decision. The value stays
+// zeroed when get_hca_capabilities() gives no capabilities. Zeroed capabilities reject
+// a request with a relaxed ordering flag and accept a request without one.
+static adapter_hca_capabilities mkey_hca_caps(const adapter* ad)
+{
+    adapter_hca_capabilities caps = {};
+    (void)ad->get_hca_capabilities(caps);
+    return caps;
+}
+
+// Validates a relaxed ordering request. ro_read_reported tells if the adapter reports a
+// read capability that the calling path accepts. The relaxed_ordering_only capability
+// rejects no request here: mkey_failure_status() selects the status when the
+// registration or the create of such a request fails.
+static status mkey_validate_relaxed_ordering_caps(const adapter_hca_capabilities& caps,
+                                                  mkey_flags flags, bool ro_read_reported)
+{
+    bool ro_write_requested = !!(flags & MKEY_RELAXED_ORDERING_WRITE);
+    bool ro_read_requested = !!(flags & MKEY_RELAXED_ORDERING_READ);
+
+    if (ro_write_requested && !caps.relaxed_ordering_write) {
+        log_error("mkey relaxed ordering write requested but the adapter does not report the "
+                  "relaxed_ordering_write capability\n");
+        return DPCP_ERR_NO_SUPPORT;
+    }
+    if (ro_read_requested && !ro_read_reported) {
+        log_error("mkey relaxed ordering read requested but the adapter does not report a "
+                  "relaxed ordering read capability that this path accepts\n");
+        return DPCP_ERR_NO_SUPPORT;
+    }
+    return DPCP_OK;
+}
+
+status mkey_validate_relaxed_ordering(const adapter_hca_capabilities& caps, mkey_flags flags)
+{
+    // CREATE_MKEY has no check of the live PCI relaxed ordering state, so a read request
+    // needs relaxed_ordering_read.
+    return mkey_validate_relaxed_ordering_caps(caps, flags, caps.relaxed_ordering_read);
+}
+
+status mkey_validate_relaxed_ordering_verbs(const adapter_hca_capabilities& caps, mkey_flags flags)
+{
+    // The kernel checks the live PCI relaxed ordering state for a verbs registration, so
+    // relaxed_ordering_read_pci_enabled also counts as a reported read capability.
+    bool ro_read_reported = caps.relaxed_ordering_read || caps.relaxed_ordering_read_pci_enabled;
+    status ret = mkey_validate_relaxed_ordering_caps(caps, flags, ro_read_reported);
+    if (DPCP_OK != ret) {
+        return ret;
+    }
+
+    bool ro_write_requested = !!(flags & MKEY_RELAXED_ORDERING_WRITE);
+    bool ro_read_requested = !!(flags & MKEY_RELAXED_ORDERING_READ);
+
+    // Verbs has one relaxed ordering access flag for both directions, and the kernel can
+    // relax each direction that the adapter reports. A request for one direction is thus
+    // rejected when the adapter reports the capability of the other direction.
+    if (ro_write_requested && !ro_read_requested && ro_read_reported) {
+        log_error("mkey relaxed ordering request has the write flag only, and the verbs "
+                  "registration can also relax read accesses on an adapter that reports a "
+                  "relaxed ordering read capability\n");
+        return DPCP_ERR_NO_SUPPORT;
+    }
+    if (ro_read_requested && !ro_write_requested && caps.relaxed_ordering_write) {
+        log_error("mkey relaxed ordering request has the read flag only, and the verbs "
+                  "registration can also relax write accesses on an adapter that reports the "
+                  "relaxed ordering write capability\n");
+        return DPCP_ERR_NO_SUPPORT;
+    }
+    return DPCP_OK;
+}
+
+status mkey_relaxed_ordering_failure_status(const adapter_hca_capabilities& caps, mkey_flags flags,
+                                            status failure)
+{
+    if (DPCP_OK != failure && caps.relaxed_ordering_only &&
+        !(flags & MKEY_RELAXED_ORDERING_WRITE)) {
+        return DPCP_ERR_NO_SUPPORT;
+    }
+    return failure;
+}
+
+// Adapter overloads: fetch the capabilities and apply the matching check above.
+static status mkey_validate_relaxed_ordering(const adapter* ad, mkey_flags flags)
+{
+    return mkey_validate_relaxed_ordering(mkey_hca_caps(ad), flags);
+}
+
+static status mkey_validate_relaxed_ordering_verbs(const adapter* ad, mkey_flags flags)
+{
+    return mkey_validate_relaxed_ordering_verbs(mkey_hca_caps(ad), flags);
+}
+
+// Returns the status of a failed registration or create of a direct_mkey, a pattern_mkey or
+// a crypto_mkey. It logs a possible cause when the status changes to DPCP_ERR_NO_SUPPORT.
+static status mkey_failure_status(const adapter* ad, mkey_flags flags, status failure)
+{
+    status ret = mkey_relaxed_ordering_failure_status(mkey_hca_caps(ad), flags, failure);
+    if (ret != failure) {
+        log_error("mkey registration or create failed on an adapter that reports the "
+                  "relaxed_ordering_only capability. The request has no relaxed ordering for "
+                  "write accesses. This is a possible cause\n");
+    }
+    return ret;
+}
+
+status direct_mkey_verbs_access(mkey_flags flags, uint32_t base_access, uint32_t& access,
+                                bool& zero_based)
+{
+    access = base_access;
+    zero_based = !!(flags & MKEY_ZERO_BASED);
+    if (flags & (MKEY_RELAXED_ORDERING_WRITE | MKEY_RELAXED_ORDERING_READ)) {
+#ifdef HAVE_IBV_ACCESS_RELAXED_ORDERING
+        access |= IBV_ACCESS_RELAXED_ORDERING;
+#else
+        log_error("mkey relaxed ordering requested but this library build has no "
+                  "IBV_ACCESS_RELAXED_ORDERING\n");
+        return DPCP_ERR_NO_SUPPORT;
+#endif
+    }
+    if (zero_based) {
+        access |= IBV_ACCESS_ZERO_BASED;
+    }
+    return DPCP_OK;
+}
+
 direct_mkey::direct_mkey(adapter* ad, void* address, size_t length, mkey_flags flags)
     : mkey(ad->get_ctx())
     , m_adapter(ad)
@@ -151,11 +276,22 @@ status direct_mkey::reg_mem(void* verbs_pd)
     }
 
     if (verbs_pd) {
-        uint32_t access = ctx->ibv_get_access_flags();
+        // create() returns early after a verbs registration, so this is the relaxed
+        // ordering checkpoint for the verbs-backed path.
+        status ro_status = mkey_validate_relaxed_ordering_verbs(m_adapter, m_flags);
+        if (DPCP_OK != ro_status) {
+            return ro_status;
+        }
+        uint32_t access = 0;
+        bool zero_based = false;
+        ro_status =
+            direct_mkey_verbs_access(m_flags, ctx->ibv_get_access_flags(), access, zero_based);
+        if (DPCP_OK != ro_status) {
+            return ro_status;
+        }
         struct ibv_mr* ibv_mem = nullptr;
-        if (MKEY_ZERO_BASED == m_flags) {
+        if (zero_based) {
             // MKEY_ZERO_BASE is broken in ibv_reg_mr() so using ibv_reg_mr_iova() instead.
-            access |= IBV_ACCESS_ZERO_BASED;
             size_t page_sz = get_page_size();
             ibv_mem = ctx->ibv_reg_mem_reg_iova((ibv_pd*)verbs_pd, m_address, m_length,
                                                 (uint64_t)m_address % page_sz, access);
@@ -168,7 +304,7 @@ status direct_mkey::reg_mem(void* verbs_pd)
             log_trace("direct_mkey::ibv_reg_mem failed: addr: %p len: %zd ibv_pd: %p ibv_mr: %p "
                       "errno: %d\n",
                       m_address, m_length, verbs_pd, ibv_mem, errno);
-            return DPCP_ERR_UMEM;
+            return mkey_failure_status(m_adapter, m_flags, DPCP_ERR_UMEM);
         }
         m_ibv_mem = ibv_mem;
         m_idx = ((struct ibv_mr*)ibv_mem)->lkey;
@@ -189,6 +325,10 @@ status direct_mkey::create()
 {
     if (m_ibv_mem) {
         return DPCP_OK;
+    }
+    status ro_status = mkey_validate_relaxed_ordering(m_adapter, m_flags);
+    if (DPCP_OK != ro_status) {
+        return ro_status;
     }
     uint32_t in[DEVX_ST_SZ_DW(create_mkey_in)] = {};
     uint32_t out[DEVX_ST_SZ_DW(create_mkey_out)] = {};
@@ -211,6 +351,9 @@ status direct_mkey::create()
     DEVX_SET(mkc, p_mkeyc, lr, 0x1);
     // 2 LSB of the access mode, shall be set to 0x1 (MTT)
     DEVX_SET(mkc, p_mkeyc, access_mode_1_0, 0x1);
+    // Relaxed ordering for write and read accesses per request flags
+    DEVX_SET(mkc, p_mkeyc, relaxed_ordering_write, !!(m_flags & MKEY_RELAXED_ORDERING_WRITE));
+    DEVX_SET(mkc, p_mkeyc, relaxed_ordering_read, !!(m_flags & MKEY_RELAXED_ORDERING_READ));
     // QPN this mkey is attached to.
     // When no QPN is attached must be set to 0xffffff.
     DEVX_SET(mkc, p_mkeyc, qpn, 0xffffff);
@@ -244,7 +387,7 @@ status direct_mkey::create()
     DEVX_SET(create_mkey_in, in, opcode, MLX5_CMD_OP_CREATE_MKEY);
     status ret = obj::create(in, sizeof(in), out, outlen);
     if (DPCP_OK != ret) {
-        return ret;
+        return mkey_failure_status(m_adapter, m_flags, ret);
     }
     // 3 Bytes of the mkey index. Mkey index equals to 24 MSBs of the 32 bits
     // mkey.
@@ -358,7 +501,10 @@ status pattern_mkey::get_flags(mkey_flags& flags)
  */
 status pattern_mkey::create()
 {
-    status ret = DPCP_OK;
+    status ret = mkey_validate_relaxed_ordering(m_adapter, m_flags);
+    if (DPCP_OK != ret) {
+        return ret;
+    }
     // Max size of the Repeated Block header and entries.
     // Must be aligned to 4 octwords (octword in this case is 16Bytess).
     // If needed the last entries are padded with zeros.
@@ -389,6 +535,9 @@ status pattern_mkey::create()
     DEVX_SET(mkc, p_mkeyc, lr, 0x1);
     // 2 LSB of the access mode, shall be set to 0x2 (KLM - indirect access)
     DEVX_SET(mkc, p_mkeyc, access_mode_1_0, 0x2);
+    // Relaxed ordering for write and read accesses per request flags
+    DEVX_SET(mkc, p_mkeyc, relaxed_ordering_write, !!(m_flags & MKEY_RELAXED_ORDERING_WRITE));
+    DEVX_SET(mkc, p_mkeyc, relaxed_ordering_read, !!(m_flags & MKEY_RELAXED_ORDERING_READ));
     // QPN this mkey is attached to.
     // When no QPN is attached must be set to 0xffffff.
     DEVX_SET(mkc, p_mkeyc, qpn, 0xffffff);
@@ -473,7 +622,7 @@ status pattern_mkey::create()
     ret = obj::create(in, inlen, out, outlen);
     if (DPCP_OK != ret) {
         delete[] in;
-        return ret;
+        return mkey_failure_status(m_adapter, m_flags, ret);
     }
     // 3 Bytes of the mkey index. Mkey index equals to 24 MSBs of the 32 bits
     // mkey.
@@ -741,7 +890,8 @@ status crypto_mkey::create()
     DEVX_SET(create_mkey_in, in, opcode, MLX5_CMD_OP_CREATE_MKEY);
     status ret = obj::create(in, sizeof(in), out, outlen);
     if (DPCP_OK != ret) {
-        return ret;
+        // The crypto_mkey API has no mkey_flags parameter, so the request has no write flag.
+        return mkey_failure_status(m_adapter, MKEY_NONE, ret);
     }
     // 3 Bytes of the mkey index. Mkey index equals to 24 MSBs of the 32 bits
     // mkey.

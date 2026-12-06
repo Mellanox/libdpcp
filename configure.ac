@@ -13,7 +13,7 @@ dnl===-----------------------------------------------------------------------===
 #
 define([prj_ver_major], 1)
 define([prj_ver_minor], 1)
-define([prj_ver_revision], 65)
+define([prj_ver_revision], 68)
 define([prj_ver_release], esyscmd([echo -n ${PRJ_RELEASE:=0}]))
 
 
