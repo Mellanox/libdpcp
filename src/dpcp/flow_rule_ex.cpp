@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
- * Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * BSD-3-Clause
  *
  * Redistribution and use in source and binary forms, with or without
@@ -126,8 +126,7 @@ status flow_rule_ex_prm::alloc_in_buff(size_t& in_len, std::unique_ptr<uint8_t[]
 
     // Allocate in buffer.
     in_len = DEVX_ST_SZ_BYTES(set_fte_in) + DEVX_ST_SZ_BYTES(dest_format_struct) * dest_list_size;
-    /* coverity[leaked_storage : FALSE] */
-    in_mem_guard.reset(new (std::nothrow) uint8_t[in_len]);
+    in_mem_guard = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[in_len]);
     if (!in_mem_guard) {
         log_error("Flow rule in buf memory allocation failed\n");
         return DPCP_ERR_NO_MEMORY;

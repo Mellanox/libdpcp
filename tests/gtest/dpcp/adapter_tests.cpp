@@ -1610,6 +1610,63 @@ TEST_F(dpcp_adapter, ti_25_create_extern_mkey)
     delete ad;
 }
 
+static void expect_relaxed_ordering_caps(const caps_map_t& caps_map, bool write, bool read,
+                                         bool read_pci_enabled, bool only)
+{
+    adapter_hca_capabilities caps = {};
+    store_hca_relaxed_ordering_caps(&caps, caps_map);
+    EXPECT_EQ(write, caps.relaxed_ordering_write);
+    EXPECT_EQ(read, caps.relaxed_ordering_read);
+    EXPECT_EQ(read_pci_enabled, caps.relaxed_ordering_read_pci_enabled);
+    EXPECT_EQ(only, caps.relaxed_ordering_only);
+}
+
+/**
+ * @test dpcp_adapter.ti_26_store_relaxed_ordering_caps
+ * @brief
+ *    Check store_hca_relaxed_ordering_caps with crafted capability buffers.
+ * @details
+ *    Needs no device. The test checks that each capability bit of the general
+ *    capability buffer sets its own field. It also checks that
+ *    relaxed_ordering_only is set only when the buffer has the relaxed ordering
+ *    only capability bit together with the relaxed ordering write capability
+ *    bit. A buffer with every bit set gives the relaxed ordering only capability
+ *    bit.
+ */
+TEST_F(dpcp_adapter, ti_26_store_relaxed_ordering_caps)
+{
+    uint32_t buf[DEVX_ST_SZ_DW(query_hca_cap_out)];
+    caps_map_t caps_map;
+    caps_map[MLX5_CAP_GENERAL] = buf;
+
+    // The buffer has no capability bit.
+    memset(buf, 0, sizeof(buf));
+    expect_relaxed_ordering_caps(caps_map, false, false, false, false);
+
+    // One capability bit sets one field. The write capability bit without the
+    // relaxed ordering only capability bit leaves relaxed_ordering_only clear.
+    memset(buf, 0, sizeof(buf));
+    DEVX_SET(query_hca_cap_out, buf, capability.cmd_hca_cap.relaxed_ordering_write, 1);
+    expect_relaxed_ordering_caps(caps_map, true, false, false, false);
+
+    memset(buf, 0, sizeof(buf));
+    DEVX_SET(query_hca_cap_out, buf, capability.cmd_hca_cap.relaxed_ordering_read, 1);
+    expect_relaxed_ordering_caps(caps_map, false, true, false, false);
+
+    memset(buf, 0, sizeof(buf));
+    DEVX_SET(query_hca_cap_out, buf, capability.cmd_hca_cap.relaxed_ordering_read_pci_enabled, 1);
+    expect_relaxed_ordering_caps(caps_map, false, false, true, false);
+
+    // Every bit of the buffer is set: the relaxed ordering only capability bit comes
+    // together with the write capability bit, and relaxed_ordering_only is set.
+    memset(buf, 0xff, sizeof(buf));
+    expect_relaxed_ordering_caps(caps_map, true, true, true, true);
+
+    // The same buffer without the write capability bit: relaxed_ordering_only is clear.
+    DEVX_SET(query_hca_cap_out, buf, capability.cmd_hca_cap.relaxed_ordering_write, 0);
+    expect_relaxed_ordering_caps(caps_map, false, true, true, false);
+}
+
 /**
 * @test dpcp_adapter.DISABLED_perf_100k_dek_modify
 * @brief

@@ -304,6 +304,7 @@ status cq::init(const uar_t* cq_uar)
         return DPCP_ERR_NO_MEMORY;
     }
     *m_uar = *cq_uar;
+    memset(m_cq_buf, 0, get_cq_buf_sz());
     // first round ownership bit is 1
     for (size_t i = 0; i < m_cqe_num; ++i) {
         mlx5_cqe64* cqe = (mlx5_cqe64*)m_cq_buf + i;

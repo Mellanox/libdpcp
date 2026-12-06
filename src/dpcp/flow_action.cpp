@@ -1,6 +1,6 @@
 /*
  * SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
- * Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * BSD-3-Clause
  *
  * Redistribution and use in source and binary forms, with or without
@@ -83,8 +83,7 @@ status flow_action_modify::prepare_prm_modify_buff()
     // Allocate in buffer
     m_inlen = DEVX_ST_SZ_BYTES(alloc_modify_header_context_in) +
         DEVX_UN_SZ_BYTES(set_add_copy_action_in_auto) * m_attr.actions.size();
-    /* coverity[leaked_storage : FALSE] */
-    m_in.reset(new (std::nothrow) uint8_t[m_inlen]);
+    m_in = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[m_inlen]);
     if (!m_in) {
         log_error("Flow Action modify in buffer allocation failed\n");
         return DPCP_ERR_NO_MEMORY;
@@ -286,8 +285,7 @@ status flow_action_reformat::alloc_reformat_insert_action(std::unique_ptr<uint8_
     // Allocate in buffer
     in_len = DEVX_ST_SZ_BYTES(alloc_packet_reformat_context_in) + attr.insert.data_len;
     in_len += sizeof(uint32_t) - (in_len % sizeof(uint32_t));
-    /* coverity[leaked_storage : FALSE] */
-    in_mem_guard.reset(new (std::nothrow) uint8_t[in_len]);
+    in_mem_guard = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[in_len]);
     void* in = in_mem_guard.get();
     if (!in) {
         log_error("Flow action reformat insert, in buffer allocation failed\n");

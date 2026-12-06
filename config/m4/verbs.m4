@@ -1,6 +1,6 @@
 # verbs.m4 - Parsing verbs capabilities
 #
-# Copyright (c) 2019-2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2019-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # BSD-3-Clause
 #
 
@@ -119,6 +119,8 @@ fi
 if [[ -z $vma_cv_attribute_MLX5DV_CONTEXT_FLAGS_DEVX ]] || [[ "$vma_cv_attribute_MLX5DV_CONTEXT_FLAGS_DEVX" == "no" ]] ; then
      AC_MSG_ERROR([Component DEVX of OFED is required for DPCP. Please install fresh OFED!])
 fi
+
+CHECK_VERBS_ATTRIBUTE([IBV_ACCESS_RELAXED_ORDERING], [infiniband/verbs.h])
 
 # Restore LIBS
 LIBS=$verbs_saved_libs

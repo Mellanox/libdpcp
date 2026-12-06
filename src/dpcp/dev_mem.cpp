@@ -78,7 +78,8 @@ dev_mem::dev_mem(adapter* ad, size_t size, status& s_out)
     }
 
     try {
-        m_dev_mem.reset(new dcmd::dev_mem(ibv_ctx, reinterpret_cast<ibv_pd*>(ibv_pd_v), size));
+        m_dev_mem = std::unique_ptr<dcmd::dev_mem>(
+            new dcmd::dev_mem(ibv_ctx, reinterpret_cast<ibv_pd*>(ibv_pd_v), size));
     } catch (int dcmd_err) {
         log_error("dpcp::dev_mem: dcmd ctor failed dcmd_err=%d size=%zu\n", dcmd_err, size);
         s_out = DPCP_ERR_DEV_MEM;
